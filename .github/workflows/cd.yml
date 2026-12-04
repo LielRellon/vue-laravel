@@ -1,0 +1,225 @@
+name: CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+
+jobs:
+  deploy:
+    name: CD (Safe Dry Run)
+    runs-on: ubuntu-latest
+    if: github.ref_name == 'main'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Simulate deployment
+        run: |
+          echo "🚀 Deploying application (dry run)"
+          echo "✔ Code verified"
+          echo "✔ Assets built"
+          echo "✔ Ready for production deployment"
+
+      - name: Package application artifact
+        run: |
+          zip -r app.zip . -x node_modules vendor .git
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vue-laravel-app
+          path: app.zip
+
+      - name: Rollback strategy (simulation)
+        if: failure()
+        run: |
+          echo "❌ Deployment failed"
+          echo "↩ Rolling back to previous artifact"
+
+  docker:
+    name: Build Docker Image
+    runs-on: ubuntu-latest
+    if: github.ref_name == 'main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t vue-laravel:latest .
+
+  deploy-production:  
+    name: Deploy to Production
+    needs: docker
+    runs-on: ubuntu-latest
+    if: false
+    # if: github.ref_name == 'main'
+
+    steps:
+      - name: Pull latest image
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            docker pull ghcr.io/lielrellon/vuelaravel:latest
+          EOF
+
+      - name: Start green container
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            docker compose up -d app_green
+          EOF
+
+      - name: Health check green
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            for i in {1..10}; do
+              if curl -sf http://localhost/health; then
+                echo "✅ Green is healthy"
+                exit 0
+              fi
+              echo "⏳ Waiting for green..."
+              sleep 5
+            done
+            echo "❌ Green failed health check"
+            exit 1
+          EOF
+
+      - name: Switch traffic to green
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            ln -sf /etc/nginx/conf.d/green.conf /etc/nginx/conf.d/upstream.conf
+            nginx -t
+            nginx -s reload
+          EOF
+
+      # OPTIONAL: Clean up blue container
+      - name: Stop blue container
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            docker stop app_blue || true
+          EOF
+
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H ${{ secrets.SERVER_IP }} >> ~/.ssh/known_hosts
+
+      - name: Pre-deployment health check
+        run: |
+          echo "🔍 Checking current application health..."
+          HEALTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://${{ secrets.SERVER_IP }} || echo "000")
+          echo "Current health status: $HEALTH_STATUS"
+          if [ "$HEALTH_STATUS" != "000" ] && [ "$HEALTH_STATUS" != "200" ] && [ "$HEALTH_STATUS" != "302" ]; then
+            echo "⚠️  Warning: Application may already be unhealthy (status: $HEALTH_STATUS)"
+          fi
+
+      - name: Create backup and deploy with rollback capability
+        id: deploy
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            set -e  # Exit on any error
+            
+            cd /var/www/vue-laravel || exit 1
+            
+            # Create timestamp for this deployment
+            TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+            BACKUP_TAG="backup_${TIMESTAMP}"
+            
+            echo "📦 Creating backup point: $BACKUP_TAG"
+            
+            # Tag current commit for easy rollback
+            git tag -f "pre-deploy-${TIMESTAMP}" HEAD
+            
+            # Backup current Docker images
+            docker tag vue-laravel:latest "vue-laravel:${BACKUP_TAG}" 2>/dev/null || true
+            
+            echo "⬇️  Pulling latest code..."
+            CURRENT_COMMIT=$(git rev-parse HEAD)
+            git pull origin main
+            NEW_COMMIT=$(git rev-parse HEAD)
+            
+            if [ "$CURRENT_COMMIT" = "$NEW_COMMIT" ]; then
+              echo "ℹ️  No new commits to deploy"
+              exit 0
+            fi
+            
+            echo "🚀 Starting new containers (zero-downtime with health check)..."
+            # Start new containers alongside old ones
+            docker compose up -d --no-deps --build --force-recreate
+            
+            # Wait for new containers to be healthy
+            echo "⏳ Waiting for application to be ready..."
+            sleep 10
+            
+            # Store rollback info
+            echo "$CURRENT_COMMIT" > .last_successful_commit
+            echo "$BACKUP_TAG" > .last_backup_tag
+            
+            echo "✅ Deployment completed successfully"
+          EOF
+
+      - name: Post-deployment health check
+        run: |
+          echo "🏥 Performing post-deployment health check..."
+          sleep 5  # Give app time to fully start
+          
+          MAX_RETRIES=6
+          RETRY_COUNT=0
+          
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+            HEALTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://${{ secrets.SERVER_IP }} || echo "000")
+            echo "Health check attempt $((RETRY_COUNT + 1))/$MAX_RETRIES: Status $HEALTH_STATUS"
+            
+            if [ "$HEALTH_STATUS" = "200" ] || [ "$HEALTH_STATUS" = "302" ]; then
+              echo "✅ Application is healthy!"
+              exit 0
+            fi
+            
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            sleep 10
+          done
+          
+          echo "❌ Health check failed after $MAX_RETRIES attempts"
+          exit 1
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "🔄 Deployment failed, initiating rollback..."
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            cd /var/www/vue-laravel || exit 1
+            
+            if [ -f .last_successful_commit ]; then
+              LAST_COMMIT=$(cat .last_successful_commit)
+              echo "↩️  Rolling back to commit: $LAST_COMMIT"
+              git reset --hard "$LAST_COMMIT"
+              
+              if [ -f .last_backup_tag ]; then
+                BACKUP_TAG=$(cat .last_backup_tag)
+                echo "🔄 Restoring Docker image: $BACKUP_TAG"
+                docker tag "vue-laravel:${BACKUP_TAG}" vue-laravel:latest 2>/dev/null || true
+              fi
+              
+              docker compose up -d --force-recreate
+              echo "✅ Rollback completed"
+            else
+              echo "⚠️  No backup information found, manual intervention required"
+              exit 1
+            fi
+          EOF
+
+      - name: Cleanup old backups
+        if: success()
+        run: |
+          ssh ${{ secrets.SSH_USER }}@${{ secrets.SERVER_IP }} << 'EOF'
+            cd /var/www/vue-laravel || exit 1
+            
+            # Keep only last 5 backup tags
+            git tag -l "pre-deploy-*" | sort -r | tail -n +6 | xargs -r git tag -d
+            
+            # Clean up old Docker images (keep last 3)
+            docker images vue-laravel --format "{{.Tag}}" | grep "backup_" | sort -r | tail -n +4 | xargs -r -I {} docker rmi vue-laravel:{}
+            
+            echo "🧹 Cleanup completed"
+          EOF

@@ -1,0 +1,28 @@
+version: "3.8"
+
+services:
+  app_blue:
+    image: ghcr.io/lielrellon/vuelaravel:latest
+    container_name: app_blue
+    env_file:
+      - .env.production
+    restart: unless-stopped
+
+  app_green:
+    image: ghcr.io/lielrellon/vuelaravel:latest
+    container_name: app_green
+    env_file:
+      - .env.production
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/nginx/blue-green.conf:/etc/nginx/conf.d/upstream.conf
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - app_blue
+      - app_green

@@ -1,35 +1,42 @@
+# ---------- STAGE 1: Build assets ----------
+FROM node:20 AS node_builder
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+
+# ---------- STAGE 2: PHP dependencies ----------
+FROM composer:2 AS composer_builder
+
+WORKDIR /app
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --optimize-autoloader
+
+
+# ---------- STAGE 3: Production runtime ----------
 FROM php:8.4-fpm
 
 WORKDIR /var/www
 
-# Install system dependencies
+# Install only runtime dependencies
 RUN apt-get update && apt-get install -y \
-    git curl unzip \
     libpng-dev libzip-dev libonig-dev \
     && docker-php-ext-install pdo_mysql mbstring zip \
-    # Install Node.js
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y nodejs \
-    # Clean up apt cache to keep image size small
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+# Copy built dependencies
+COPY --from=composer_builder /app/vendor ./vendor
+COPY --from=node_builder /app/public ./public
 
-# Copy ONLY dependency files first to leverage caching
-COPY composer.json composer.lock package.json package-lock.json ./
-
-# Install dependencies before copying the rest of the code
-RUN composer install --no-dev --no-scripts --no-autoloader
-RUN npm install
-
-# Now copy the rest of the application
+# Copy application code (without node_modules / vendor)
 COPY . .
 
-# Finalize composer and build Vue assets
-RUN composer dump-autoload --optimize
-RUN npm run build
-
+# Security: non-root user
 RUN chown -R www-data:www-data /var/www
+USER www-data
 
 EXPOSE 9000
 CMD ["php-fpm"]

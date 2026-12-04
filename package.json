@@ -51,5 +51,19 @@
         "@tailwindcss/oxide-win32-x64-msvc": "^4.0.1",
         "lightningcss-linux-x64-gnu": "^1.29.1",
         "lightningcss-win32-x64-msvc": "^1.29.1"
-    }
+    },
+    "name": "fullstack",
+    "version": "1.0.0",
+    "description": "[![CI](https://github.com/LielRellon/vue-laravel/actions/workflows/ci.yml/badge.svg)](https://github.com/LielRellon/vue-laravel/actions/workflows/ci.yml) [![linter](https://github.com/LielRellon/vue-laravel/actions/workflows/lint.yml/badge.svg)](https://github.com/LielRellon/vue-laravel/actions/workflows/lint.yml) [![tests](https://github.com/LielRellon/vue-laravel/actions/workflows/tests.yml/badge.svg)](https://github.com/LielRellon/vue-laravel/actions/workflows/tests.yml)",
+    "main": "eslint.config.js",
+    "directories": {
+        "test": "tests"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git@github-personal:LielRellon/vue-laravel.git"
+    },
+    "keywords": [],
+    "author": "",
+    "license": "ISC"
 }
