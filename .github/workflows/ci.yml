@@ -71,11 +71,6 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Debug DB env
-        run: |
-          php -r "echo getenv('DB_USERNAME').PHP_EOL;"
-          php -r "echo getenv('DB_PASSWORD').PHP_EOL;"
-
       # 7️⃣ Prepare Laravel environment
       - name: Setup Laravel environment
         env:
@@ -85,12 +80,10 @@ jobs:
           DB_DATABASE: laravel
           DB_USERNAME: laravel
           DB_PASSWORD: secret
-          # This backup ensures the migration works
-          APP_KEY: base64:Qxsxhh3lcO0aHbN1XoYmSprgGl0WQB3/n5Pda7eveL8=
         run: |
           cp .env.example .env
-          # FORCE the key into the .env file so the test process can find it
-          sed -i "s|APP_KEY=|APP_KEY=$APP_KEY|" .env
+          # A new key for this run only. Never write a real key in this file: the repository is public.
+          php artisan key:generate --force
           php artisan config:clear
           php artisan migrate --force
           php artisan test
